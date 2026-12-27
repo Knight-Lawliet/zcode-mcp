@@ -1,0 +1,10 @@
+node_modules/
+.codex-check/
+.quality/
+.stage*/
+.env*
+*.log
+*.sqlite*
+__pycache__/
+*.local.*
+.zcode-mcp/

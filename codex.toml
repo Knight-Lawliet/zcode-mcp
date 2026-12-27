@@ -1,0 +1,3 @@
+[mcp_servers.zcode]
+command = 'C:\Program Files\nodejs\node.exe'
+args = ['C:\tools\zcode-mcp\server.mjs']
