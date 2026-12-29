@@ -4,8 +4,9 @@
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
   <a href="#试一次跨客户端接力">跨客户端示例</a> ·
-  <a href="#三个实用场景">使用场景</a> ·
+  <a href="#四个实用场景">使用场景</a> ·
   <a href="docs/guide.md">完整手册</a> ·
+  <a href="CHANGELOG.md">更新记录</a> ·
   <a href="https://github.com/Knight-Lawliet/zcode-mcp/issues">反馈问题</a>
 </p>
 
@@ -81,10 +82,11 @@ codex mcp get zcode
 
 **验证接入**　新开会话，让客户端调用 `zcode_status` 检查路径与版本。再让它用 `zcode_execute` 在当前目录只读执行「只回复 OK，不调用任何工具」。第一步检查环境，第二步才会实际调用模型。
 
-## 三个实用场景
+## 四个实用场景
 
 | 你要做的事 | 怎么派给 ZCode | 回来先看什么 |
 |---|---|---|
+| 写独立脚本或小模块并自测 | 新建后台编辑任务，传 `profile="simple_code"`（默认 `low` 档）和 `allow_edits=true`；可信环境可配 `ZCODE_EDIT_MODE=yolo` 直接跑测试 | 180 秒文件改动抽查、`file_changes`、自测输出与实际差异 |
 | 同时给两个模块补测试 | 从 Git 仓库根目录分别提交，显式开启 `allow_edits` 和 `isolate_worktree` | 两个独立工作树的差异、测试结果和接口兼容性 |
 | 查清合并后少了哪些样本 | 用 `quality` 按处理顺序指定 CSV、主键和变量 | 每步行数变化、重复键、缺失与异常分位数 |
 | 独立核对论文表格 | 用 `paper_audit` 只读比对论文、日志与代码，不提供初审意见 | 页码、表号、原始数值与代码位置 |
@@ -125,13 +127,13 @@ GLM 负责解释处理逻辑，本地 [quality.py](quality.py) 独立读取 CSV�
 
 默认 `digest` 只返回验收摘要。需要完整核验数据时选 `checks`，需要模型正文时选 `evidence`，需要排错时看 `raw`。长输出可按 `output_id` 分页读取。
 
-**单次调档**　新任务传 `reasoning_level="high"` 即可切换到原生 app-server 通道。实测 GLM-5.4 支持 `low`、`high` 和 `max`，具体以运行时探测为准。不指定高级选项时使用 CLI，保留本机默认设置。
+**调档、止损与离线复盘**　新任务传 `reasoning_level="high"` 可单次切换至原生 app-server 通道（实测 GLM-5.4 支持 `low`、`high`、`max`，不改全局默认）；也可在客户端环境中按需配置 `ZCODE_READONLY_LEVEL=high`（后台常规只读默认降档提速，`paper_audit` 保留默认深度）和 `ZCODE_EDIT_MODE=yolo`（已授权编辑直接执行命令，公开默认 `edit`）。后台只读默认总超时 `600s`、空闲 `240s`、首步 `120s` 无活动提前止损，并自动补计多步真实用量。随时可运行本地 `node roi.mjs` 离线核查任务产出、GLM 用量与客户端协调开销（不经 MCP 暴露会话日志）。
 
 ## 使用边界
 
-- 默认只读依赖 ZCode 的工具限制。严格隔离请使用受限账户或只读副本。任务内容可能发送给模型提供商。
+- 默认只读依赖 ZCode 的工具限制并禁用 Bash；若只读提示词疑似要求运行脚本或试算，提交时会返回警告。`yolo` 仅建议在可信环境启用；严格隔离请使用受限账户或只读副本。任务内容可能发送给模型提供商。
 - 后台结果默认明文保存在 `~/.zcode-mcp/jobs`。两个客户端须使用同一个 `ZCODE_JOB_DIR` 才能互查。请勿传入密钥或未经授权的数据。
 - 目录锁只约束本服务。独立工作树从 `HEAD` 创建，不包含未提交的修改。取消任务不会回滚文件，也不会自动合并或删除工作树。
 - `completed` 仅表示执行结束。验收时检查 `result.ok`、`needs_review` 和真实差异。套餐额度查询需要单独配置密钥，详见[手册](docs/guide.md)。
 
-[完整参数与排错](docs/guide.md) · [离线回归测试](docs/guide.md#验证) · [设计参考](docs/guide.md#设计参考)
+[完整参数与排错](docs/guide.md) · [更新记录](CHANGELOG.md) · [离线回归测试](docs/guide.md#验证) · [设计参考](docs/guide.md#设计参考)
