@@ -23,7 +23,7 @@ export async function acquire(task,{id,signal,onWait}){
   const folder=path.join(root,'.scheduler');
   mkdirSync(folder,{recursive:true});
   const db=new DatabaseSync(path.join(folder,'queue.sqlite'),{timeout:5000});
-  const key=createHash('sha256').update(JSON.stringify([task.cwd.toLowerCase(),task.session_id,task.prompt,task.allow_edits,task.background,task.profile,task.verify_cmd,task.quality,task.report,task.timeout_sec,task.idle_timeout_sec,task.retry_once,task.isolate_worktree,task.model,task.reasoning_level,task.native_progress])).digest('hex');
+  const key=createHash('sha256').update(JSON.stringify([task.cwd.toLowerCase(),task.session_id,task.prompt,task.edit_mode==='yolo'?'yolo':task.allow_edits,task.background,task.profile,task.verify_cmd,task.quality,task.report,task.timeout_sec,task.idle_timeout_sec,task.retry_once,task.isolate_worktree,task.model,task.reasoning_level,task.native_progress])).digest('hex');
   let inserted=false;
   const release=()=>{
     try {if(inserted) db.prepare('DELETE FROM queue WHERE id=?').run(id)} finally {db.close()}

@@ -16,10 +16,46 @@ const instruction = [
   '【证据】仅附必要细节，不重复粘贴整份日志'
 ].join('\n');
 
+const levels=new Set(['low','high','max']);
+export function readonlyDefaultLevel(){
+  const raw=process.env.ZCODE_READONLY_LEVEL?.trim().toLowerCase();
+  return levels.has(raw)?raw:null;
+}
+
+export function readonlyShellWarning(task){
+  if(task.allow_edits || !task.prompt) return null;
+  const cleaned=task.prompt.replace(/(?:不要|勿|禁止|不得|不能|无需|不必|不)\s*(?:尝试)?(?:运行|执行|调用|跑|使用)[^\n，。；,.;]{0,16}/g,'');
+  if(/(?:用命令|内存试算|跑一下|实跑|实测运行|运行\s*(?:python|node|脚本|命令|测试|回测|pytest|unittest)|执行\s*(?:python|node|脚本|命令|测试|回测|bash|shell)|调用\s*(?:bash|shell|终端))/i.test(cleaned)){
+    return '当前为只读模式（禁用 Bash/终端），提示词疑似要求运行命令或试算；GLM 仅能静态读文件，如需执行计算请改用隔离目录并传 allow_edits=true。';
+  }
+  return null;
+}
+
+export function applyPolicy(task){
+  if(!task.allow_edits && task.edit_mode) throw Error('edit_mode 需 allow_edits=true');
+  if(task.allow_edits) task.edit_mode??=process.env.ZCODE_EDIT_MODE==='yolo'?'yolo':'edit';
+  if(task.profile==='simple_code'){
+    if(!task.background || !task.allow_edits || task.session_id) throw Error('simple_code 仅支持新建后台编辑任务');
+    task.reasoning_level??='low';
+    return;
+  }
+  if(!task.allow_edits && task.background && !task.session_id && !task.reasoning_level && task.profile!=='paper_audit'){
+    const level=readonlyDefaultLevel();
+    if(level) task.reasoning_level=level;
+  }
+}
+
 export function preparePrompt(task){
   if(!task.background || task.report===false) return task.prompt;
-  const prompt=task.prompt+'\n\n'+instruction+'\n'+(profiles[task.profile]||'');
-  if(prompt.length>28000 && profiles[task.profile]) throw Error('请为场景说明预留至少 500 字符');
+  const profile=task.profile==='simple_code'?'code_module':task.profile;
+  const stage=task.allow_edits && profile==='code_module'
+    ?'先核对必要接口，尽早写出最小可运行实现并核对一个样例，再补边界和回归。仅在有差异时追查依赖实现。遇阻报告具体缺口，不写占位文件。':'';
+  const limits=task.profile==='simple_code' && task.edit_mode!=='yolo'
+    ?'此档只用文件工具。不要调用 Bash、终端或子代理。用样例手工推演并标明未运行，实际执行测试由主模型或已登记验收器负责。':'';
+  const ro=!task.allow_edits
+    ?'只读模式无 Bash/终端权限。禁止尝试运行命令、写文件或请求切换权限；直接基于现有文件完成静态核查，若某项必须运行代码才可得结论，直接标明未执行原因。':'';
+  const prompt=[task.prompt+'\n',instruction,stage,limits,ro,profiles[profile]].filter(Boolean).join('\n');
+  if(prompt.length>28000 && profiles[profile]) throw Error('请为场景说明预留至少 500 字符');
   return prompt.length<=28000?prompt:task.prompt;
 }
 
@@ -57,7 +93,7 @@ export function project(job,view='digest'){
     return {...job,result:{...job.result,execution_ok:job.result.ok,ok:false}};
   }
   const {job_id,status,elapsed_sec,warnings,queue,phase,result:r}=job;
-  const base={ok:true,runtime:job.runtime,event_seq:job.event_seq,job_id,status,elapsed_sec,profile:job.profile,locked_write_root:job.locked_write_root,worktree:job.worktree,...(warnings?.length?{warnings}:{})};
+  const base={ok:true,checkpoint:job.checkpoint,handoff:job.handoff,usage_source:job.usage_source,runtime:job.runtime,event_seq:job.event_seq,job_id,status,elapsed_sec,profile:job.profile,locked_write_root:job.locked_write_root,worktree:job.worktree,...(job.timeout_reason?{timeout_reason:job.timeout_reason}:{}),...(warnings?.length?{warnings}:{})};
   if(!r) return {...base,monitor_degraded:job.monitor_degraded,orphan_pid:job.orphan_pid,phase,queue:queue||undefined,next_wait_sec:interval(elapsed_sec),warning:job.warning};
   if(!r.ok || !r.parsed?.response) return job;
   const body=r.parsed.response;
@@ -84,7 +120,7 @@ export function project(job,view='digest'){
     if(r.changes) result.changes={...r.changes,paths:r.changes.paths.slice(0,5).map(([k,f])=>[k,clip(f,96)])};
     if(r.quality) result.quality={status:r.quality.status,error:r.quality.error,summary:compactQuality(r.quality.manifest||{})};
     result.needs_review= v?.status!=='passed'|| !!(r.quality && r.quality.status!=='computed') ||
-      reportedRisk(fields["验证"]||"")||!!r.changes?.partial;
+      reportedRisk(fields["验证"]||"")||!!r.changes?.partial||(['simple_code','code_module'].includes(job.profile)&&r.changes?.count===0);
     if(r.quality?.manifest?.flags?.length) result.needs_review=true;
   }
   if(view==='checks'){
@@ -94,7 +130,7 @@ export function project(job,view='digest'){
     result.findings=clip(fields['发现']||'未分列',400);
     result.files=clip(fields['文件']||'未分列',400);
     result.tests=clip(fields['验证']||'未分列',400);
-    result.usage=r.parsed.usage;
+    result.usage=job.usage;
   }
   if(view==='evidence'){
     result.parsed.response=body;

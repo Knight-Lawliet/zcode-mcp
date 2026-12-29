@@ -119,7 +119,17 @@ export async function audited(task,signal,id,release,update,run){
   const start=Date.now();
   const left=()=>task.timeout_sec-(Date.now()-start)/1000;
   let result;
+  let timer,checking;
+  if(before && ['simple_code','code_module'].includes(task.profile)){
+    timer=setTimeout(()=>{
+      checking=snapshot(dir).then(after=>{
+        const {count,partial}=changes(before,after);
+        update({checkpoint:{seconds:180,count,partial,...(!count&&!partial?{warning:'尚未观察到文件改动，核对阻碍后决定是否接手'}:{})}});
+      }).catch(()=>update({checkpoint:{seconds:180,partial:true}}));
+    },180000);
+  }
   try {result=await run(dir)}catch(e){result={ok:false,error:e.message}}
+  finally{clearTimeout(timer);await checking}
   if(result.ok && (v||task.quality)){
     update({phase:'verifying'});
     if(v){

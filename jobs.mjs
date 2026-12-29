@@ -16,7 +16,14 @@ export function save(state) {
   state.updated_at=Date.now();
   const tmp=file(state.job_id,'tmp');
   writeFileSync(tmp,JSON.stringify(state),{mode:0o600});
-  renameSync(tmp,file(state.job_id));
+  // Readers on Windows may briefly hold a handle without delete sharing.
+  for(let attempt=0;;attempt++){
+    try{renameSync(tmp,file(state.job_id));break}
+    catch(e){
+      if(attempt>=5 || !['EPERM','EBUSY','EACCES'].includes(e.code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10*(2**attempt));
+    }
+  }
 }
 
 function read(id) {
@@ -25,13 +32,17 @@ function read(id) {
 }
 
 function summary(state) {
-  const {result,worker_pid,cli_pid,...info}=state;
+  const {result,worker_pid,cli_pid,handoff,...info}=state;
+  if(handoff) info.handoff={kind:handoff.kind,finished:!!handoff.finished_at,codex_window:handoff.codex_window};
   if(['failed','verification_failed','cleanup_failed','timed_out'].includes(state.status)){
     const v=result?.verification;
     info.error=String(result?.error || (v && v.status!=='passed' && (v.error||v.stderr||v.stdout)) ||
       result?.quality?.error || result?.stderr || state.status).trim().slice(-400);
   }
-  if(result?.parsed?.usage) info.usage=usage(result.parsed.usage);
+  const measured=result?.usage_source?result.usage:result?.parsed?.usage;
+  if(measured) info.usage=usage(measured);
+  if(result?.usage_source) info.usage_source=result.usage_source;
+  if(result?.changes) info.file_changes={count:result.changes.count,partial:result.changes.partial};
   if(state.finished_at) delete info.locked_write_root;
   if(state.finished_at && !state.started_at) info.run_sec=0;
   if(state.started_at) {
@@ -74,8 +85,9 @@ function usage(u){
 }
 export function list(cwd) {
   const jobs=recent(cwd).slice(0,30);
-  const totals={jobs:jobs.length,with_usage:0,seconds:0};
+  const totals={jobs:jobs.length,with_usage:0,seconds:0,rework:0,takeover:0};
   for(const j of jobs){
+    if(['rework','takeover'].includes(j.handoff?.kind)) totals[j.handoff.kind]++;
     if(j.finished_at) totals.seconds+=j.run_sec??j.elapsed_sec;
     if(j.usage){
       totals.with_usage++;
@@ -96,7 +108,7 @@ export async function submit(task,warnings) {
   const job_id=randomUUID();
   let reused;
   const state={job_id,profile:task.profile,locked_write_root:task.allow_edits&&!task.isolate_worktree?task.cwd:undefined,status:'queued',created_at:Date.now(),cwd:task.cwd,
-    idle_timeout_sec:task.idle_timeout_sec,mode:task.allow_edits?'edit':(task.model||task.reasoning_level||task.native_progress)?'guarded':'plan',timeout_sec:task.timeout_sec,warnings};
+    idle_timeout_sec:task.idle_timeout_sec,mode:task.allow_edits?(task.edit_mode??'edit'):(task.model||task.reasoning_level||task.native_progress)?'guarded':'plan',timeout_sec:task.timeout_sec,warnings};
   save(state);
   try {
     // Send the task over a short-lived IPC channel, never via a job input file.

@@ -1,6 +1,6 @@
 import {quota} from './quota.mjs';
 import {useRuntime} from './runtime.mjs';
-import {project} from './report.mjs';
+import {project,applyPolicy,readonlyDefaultLevel,readonlyShellWarning} from './report.mjs';
 import {page} from './output.mjs';
 import {capacity} from './scheduler.mjs';
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -15,7 +15,7 @@ import {paths,run,execute} from './runner.mjs';
 // Keep the optional credential out of worker and CLI environments.
 const quotaKey=process.env.ZCODE_BIGMODEL_QUOTA_KEY;
 delete process.env.ZCODE_BIGMODEL_QUOTA_KEY;
-const server=new McpServer({name:'zcode',version:'1.7.0'});
+const server=new McpServer({name:'zcode',version:'1.9.0'});
 function reply(data) {
   // Keep old structured fields. Avoid repeating raw streams in the text fallback.
   const view={...data};
@@ -40,20 +40,20 @@ server.registerTool('zcode_status',{
   }
   if(opts.include_quota) extra.quota=await quota(ctx.signal,fetch,quotaKey);
   return reply({...p,...extra,ok:check.ok && !!check.parsed?.cli?.version,
-    server_version:"1.7.0",max_concurrency:capacity,node_version:check.parsed?.runtime?.node,cli_version:check.parsed?.cli?.version,doctor:check});
+    server_version:"1.9.0",default_edit_mode:process.env.ZCODE_EDIT_MODE==='yolo'?'yolo':'edit',default_readonly_level:readonlyDefaultLevel()||'cli',max_concurrency:capacity,node_version:check.parsed?.runtime?.node,cli_version:check.parsed?.cli?.version,doctor:check});
 });
 
 const wait=z.number().int().min(0).max(240).optional();
 const common={
   wait_sec:wait,force:z.boolean().default(false).describe('相同后台任务仍新建'),
-  profile:z.enum(['general','data_cleaning','regression','code_module','paper_audit','backtest']).default('general'),
+  profile:z.enum(['simple_code','general','data_cleaning','regression','code_module','paper_audit','backtest']).default('general').describe('简单独立编辑用 simple_code，默认 low。复杂编程用 code_module。'),
   verify_cmd:z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/).optional().describe('已登记的验收器名称'),
   quality:z.object({files:z.array(z.string().min(1)).min(1).max(8),keys:z.array(z.string()).min(1).max(8),columns:z.array(z.string()).min(1).max(12),time:z.string().optional()}).optional().describe('按步骤排列的相对 CSV 路径和质检字段')
 };
 const backgroundOptions={
   ...common,isolate_worktree:z.boolean().default(false).describe('从 Git 根目录 HEAD 建独立工作树'),
   report:z.boolean().default(true).describe('后台自检摘要。严格格式可关闭。'),
-  idle_timeout_sec:z.number().int().min(0).max(86400).default(600).describe('可观测时的空闲秒数，0 关闭。'),
+  idle_timeout_sec:z.number().int().min(0).max(86400).default(240).describe('空闲秒数（首步超时取 min(120,idle)），0 关闭。'),
   retry_once:z.boolean().default(false).describe('临时网络错误重试一次。')
 };
 const taskSchema={
@@ -61,8 +61,9 @@ const taskSchema={
     cwd:z.string().min(1).describe('必填，现有目录绝对路径。'),
     timeout_sec:z.number().int().min(1).max(86400).default(300).describe('执行秒数上限。'),
     model:z.string().trim().min(1).max(100).nullish().describe('新任务可指定当前提供商的模型 ID'),
-    reasoning_level:z.enum(['low','high','max']).optional().describe('仅本次新任务生效，省略沿用默认'),
+    reasoning_level:z.enum(['low','high','max']).optional().describe('仅本次新任务生效，覆盖场景默认值'),
     native_progress:z.boolean().optional().describe('新任务使用原生进度，默认走 CLI'),
+    edit_mode:z.enum(['edit','yolo']).optional().describe('仅已授权编辑可用，省略沿用本机设置。yolo 可直接执行命令。'),
     allow_edits:z.boolean().default(false).describe('编辑或受限 plan 模式。')
 };
 
@@ -90,7 +91,10 @@ async function dispatch(task,signal,background=false){
     throw Error('续问使用验收或场景参数时请传 background=true');
   if(task.profile && task.profile!=='general' && !task.report) throw Error('场景模式需要 report=true');
   task.background=background;
-  task.timeout_sec ??= background?(task.allow_edits?3600:1800):300;
+  applyPolicy(task);
+  const roWarn=readonlyShellWarning(task);
+  if(roWarn) warnings.push(roWarn);
+  task.timeout_sec ??= background?(task.allow_edits?3600:600):300;
   if(background){
     if(task.retry_once && (task.allow_edits || task.session_id)) throw Error('只支持新建只读任务重试');
     if(task.verify_cmd) verifier(task);
@@ -100,13 +104,13 @@ async function dispatch(task,signal,background=false){
     const result=project(await inspect(job.job_id,'result',task.wait_sec,signal),'digest');
     return {...result,reused:job.reused};
   }
-  return {...await execute(task,signal),mode:task.allow_edits?'edit':useRuntime(task)?'guarded':'plan',warnings};
+  return {...await execute(task,signal),mode:task.allow_edits?task.edit_mode:useRuntime(task)?'guarded':'plan',warnings};
 }
 
 tool('zcode_execute','独立短任务，默认只读。',taskSchema,dispatch);
-tool('zcode_submit','后台任务，默认只读。wait_sec 内完成直接返回，否则凭 job_id 取回。',{
+tool('zcode_submit','后台只读，编辑需授权。提交后先做其他工作，再批量长等 zcode_result，不轮询。',{
   ...taskSchema,...backgroundOptions,
-  timeout_sec:z.number().int().min(1).max(86400).optional().describe('运行秒数，默认只读 1800、编辑 3600。'),
+  timeout_sec:z.number().int().min(1).max(86400).optional().describe('运行秒数，默认只读 600、编辑 3600。'),
   allow_edits:z.boolean().default(false).describe('允许编辑时传 true。')
 },(task,signal)=>dispatch(task,signal,true));
 tool('zcode_continue','用原 cwd 和 parsed.sessionId 续问已结束会话。',{
@@ -120,9 +124,9 @@ tool('zcode_continue','用原 cwd 和 parsed.sessionId 续问已结束会话。'
 
 const id={job_id:z.string().uuid()};
 const watch={...id,wait_sec:z.number().int().min(0).max(60).default(0).describe('最多等待秒数。')};
-tool('zcode_progress','查询后台状态、耗时和最近输出时间，不包含正文。',watch,
+tool('zcode_progress','仅异常诊断用。正常等待用 zcode_result。',watch,
   (a,signal)=>inspect(a.job_id,'progress',a.wait_sec,signal));
-tool('zcode_result','单个或批量取回，默认含核验。0 秒立即查。',{
+tool('zcode_result','优先 job_ids 批量长等，省略 wait_sec 按配置等待，完成即返回。长等避免短轮询拆步；仅排障传 0。',{
   job_id:id.job_id.optional(),job_ids:z.array(z.string().uuid()).min(1).max(8).optional(),
   wait_mode:z.enum(['any','all']).default('all'),wait_sec:wait,
   view:z.enum(['digest','summary','checks','evidence','raw']).default('digest')

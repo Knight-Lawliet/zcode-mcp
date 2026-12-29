@@ -14,7 +14,7 @@ process.once('message',async ({state,task})=>{
       state.warnings.push('相同任务正在运行或排队，本次等待执行。多余提交请取消。');
     }
     if(!ready || previous!==state.status || changes.cli_pid || changes.worktree){
-      try {save(state)} catch {control.abort()}
+      try {save(state)} catch(e){state.save_error=e.code||'unknown';control.abort()}
       if(!ready && process.connected) process.send('ready',()=>{});
       ready=true;
     }
@@ -22,7 +22,7 @@ process.once('message',async ({state,task})=>{
   const tick=setInterval(()=>{
     if(cancelled(state.job_id)) control.abort();
     if(Date.now()-state.updated_at>=3000){
-      try {save(state)} catch {control.abort()}
+      try {save(state)} catch(e){state.save_error=e.code||'unknown';control.abort()}
     }
   },400);
   try {

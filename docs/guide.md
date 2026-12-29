@@ -2,6 +2,22 @@
 
 [返回首页](../README.md)
 
+## 1.9.0 提速、止损和离线 ROI 审计
+
+- 客户端环境变量 `ZCODE_READONLY_LEVEL`（可选 `low`、`high`、`max`，未设置或设为 `cli` 时保持 CLI 默认行为）可为新建后台只读任务自动降档（`paper_audit` 和 `zcode_continue` 续问不受影响，单次显式传 `reasoning_level` 优先）。`zcode_status` 新增 `default_readonly_level` 展示当前设置。
+- 收紧后台默认超时：只读默认 `timeout_sec=600`（编辑仍为 `3600`），默认 `idle_timeout_sec=240`。新增首步启动超时（`min(ZCODE_STARTUP_TIMEOUT_SEC || 120, idle_timeout_sec)`，空闲超时设为 `0` 时同步关闭），CLI 或原生通道长时间 0 步无输出时以 `timeout_reason="startup"` 提前止损。
+- 只读任务禁止 Bash/终端；`preparePrompt` 明确约束静态核查，若提示词疑似要求运行命令或内存试算，提交时会在 `warnings` 返回提醒。
+- 修复原生 app-server 多步任务漏计缓存输入的问题：当 SQLite `stepUsage` 记录的累计用量高于或比 `session/usage` 更完整时，优先采用 `completed_steps`，数据库不可用时回退 `session`。
+- 新增零模型开销的离线审计脚本 `node roi.mjs [days|all] [--json]`，本地交叉统计任务状态、GLM 真实步数/用量及 Codex 纯协调步数与 `wait` 次数，不通过 MCP 暴露任何会话日志。保留 `handoff.mjs` 兼容旧用法，不再要求模型在长会话中额外消耗轮次手动记账。
+
+## 1.8.0 编程任务和用量
+
+- 默认只读。仅在已授权 allow_edits=true 时才使用编辑权限。公开版默认为 edit，客户端环境变量 ZCODE_EDIT_MODE=yolo 可将已授权编辑改为全权限，单次 edit_mode=edit 或 yolo 优先。yolo 能直接执行命令，目录锁和工作树不提供安全隔离，仅在可信环境启用。只读任务拒绝 edit_mode，权限不匹配时停止。zcode_status 的 default_edit_mode 显示当前设置。
+- 有独立工作时先提交，之后用 zcode_result 的 job_ids 批量等待，省略 wait_sec 使用客户端配置。不要在等待期间另外轮询 progress。只剩等待时可以在提交时指定 wait_sec。等待到期不会终止任务。
+- 简单独立编辑使用 profile=simple_code 和 allow_edits=true，默认 low，可显式改档。yolo 下可直接运行测试，普通权限下仅用文件工具，安排主模型或登记的验收器执行测试。复杂编程使用 code_module，保留模型默认档。两者都优先完成可运行版本，编辑运行到 180 秒时抽查一次目录变化，checkpoint 只作提示，不自动取消。文件变化包含目录中的其他进程写入，partial 为真时覆盖不完整。
+- 后台结果及 zcode_jobs 区分 session、completed_steps 和 unavailable。新会话优先用运行时用量，缺失时通过会话、目录、时间窗口读取 SQLite 已完成步骤的数字字段。续问只计当次窗口。取消、重试或中断可能漏掉未落库的请求。ZCODE_ACTIVITY=0 禁用数据库补计。缓存属于输入，推理可能包含在输出内，不能重复相加。用量不能直接换算成净节省。
+- Codex 本机在任务结束后可使用 node handoff.mjs <job_id> accepted 登记直接采用，或用 rework、takeover 标记返工或接手起点。完成后在同一线程单独运行 node handoff.mjs <job_id> done。仅使用当前 CODEX_THREAD_ID 对应日志的累计 token_count 计数，差值包括期间同线程其他工作及工具调用，避免交叉执行。结果保存在本地任务记录，随原记录过期。未标记、无日志或非 Codex 客户端不能推算接管成本。不要将日志传给模型。
+
 ## 1.7.0 按需使用原生会话
 
 保留 9 个工具。默认 CLI 行为不变。无参数的 zcode_status 不启动 app-server。
@@ -69,7 +85,7 @@ codex mcp get zcode
 
 ### 验收和科研
 
-profile 可选 general、data_cleaning、regression、code_module、paper_audit（仅只读）、backtest，用于指定自检要求。任务需自行说明研究口径。独立质检还需传 quality，仅 zcode_submit 支持场景与质检参数。
+profile 可选 general、data_cleaning、regression、simple_code、code_module、paper_audit（仅只读）、backtest，用于指定自检要求。任务需自行说明研究口径。独立质检还需传 quality，仅 zcode_submit 支持场景与质检参数。
 
     {"files":["原始.csv","筛选后.csv"],"keys":["代码","日期"],"columns":["收益率"],"time":"日期"}
 
@@ -92,7 +108,7 @@ verify_cmd 只接受预先登记的名称，限明确授权的编辑任务。默
 
 ## 调用补充
 
-后台默认要求 GLM 在授权内执行、自检和复验，按摘要、发现、文件、验证、遗留、证据分栏。严格格式可在 general 模式传 report=false。若模型没有按模板返回，会用原文节选。后台只读默认 1800 秒，编辑 3600 秒，idle_timeout_sec 默认 600 秒，0 可关闭。ZCode 活动数据库仅用于尽力匹配，失配时仅总超时生效。新建只读任务可选 retry_once=true。默认最多 3 个 CLI，ZCODE_MAX_CONCURRENCY 可覆盖。多个客户端应使用相同调度设置。zcode_continue 传原 cwd 和 parsed.sessionId，background=true 可后台续问。
+后台默认要求 GLM 在授权内执行、自检和复验，按摘要、发现、文件、验证、遗留、证据分栏。严格格式可在 general 模式传 report=false。若模型没有按模板返回，会用原文节选。后台只读默认 1800 秒，编辑 3600 秒，idle_timeout_sec 默认 600 秒，0 可关闭。ZCode 活动数据库用于尽力匹配活动和补计用量，失配时仅总超时生效。新建只读任务可选 retry_once=true。默认最多 3 个 CLI，ZCODE_MAX_CONCURRENCY 可覆盖。多个客户端应使用相同调度设置。zcode_continue 传原 cwd 和 parsed.sessionId，background=true 可后台续问。
 
 ## 同步调用
 

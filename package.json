@@ -1,10 +1,10 @@
 {
   "name": "zcode-mcp",
-  "version": "1.7.0",
+  "version": "1.9.0",
   "description": "Windows stdio MCP server for ZCode with background jobs, worktree isolation and CSV checks",
   "main": "server.mjs",
   "scripts": {
-    "test": "node native.test.mjs && node stability.test.mjs && node audit.test.mjs && node test.mjs",
+    "test": "node efficiency.test.mjs && node native.test.mjs && node stability.test.mjs && node audit.test.mjs && node test.mjs",
     "start": "node server.mjs"
   },
   "keywords": [],

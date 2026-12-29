@@ -3,7 +3,7 @@ import {setTimeout as pause} from 'node:timers/promises';
 
 const deny=['Bash','Edit','Write','NotebookEdit','Agent'];
 const readOnly={toolAllowlist:['Read','Glob','Grep'],toolDenylist:deny};
-const mode=t=>t.allow_edits?'edit':'guarded';
+const mode=t=>t.allow_edits?(t.edit_mode??'edit'):'guarded';
 export const useRuntime=t=>!!(t?.model || t?.reasoning_level || t?.native_progress);
 export const runtimeArgs=t=>['app-server','--stdio',...(!t.allow_edits?['--disallowed-tools',deny.join(' ')]:[])];
 
@@ -83,10 +83,12 @@ export async function bridge(child,cwd,task,content,update,signal){
   if(runtime.permission_mode!==mode(task) || runtime.provider!==model.providerId || runtime.model!==model.modelId ||
      (task.reasoning_level && runtime.reasoning_level!==task.reasoning_level)) throw Error('模型、档位或权限与请求不一致，已停止派发');
   sessionId=s.session.sessionId;
-  update({runtime,phase:'model_request'});
-  const sent=await ask('session/send',{sessionId,content,...(!task.allow_edits?{toolDenylist:deny}:{})});
+  update({runtime,sessionId,phase:'model_request'});
+  const toolDenylist=!task.allow_edits?deny:task.profile==='simple_code' && task.edit_mode!=='yolo'?['Bash','Agent']:undefined;
+  const sent=await ask('session/send',{sessionId,content,toolDenylist});
   if(!sent.accepted) throw Error('app-server 未接受任务');
   let eventSeq=-1;
+  const sentAt=Date.now();
   for(;;){
     await pause(eventSeq<0?900:3000,undefined,{signal});
     const t=await ask('session/read',{sessionId,messageLimit:4});
@@ -99,6 +101,8 @@ export async function bridge(child,cwd,task,content,update,signal){
     if(t.session.status==='idle'){
       const msg=t.messages.at(-1);
       const end=msg?.parts?.findLast(p=>p.type==='step-finish');
+      // The first idle snapshot may precede assistant startup. Never resend.
+      if((!msg || msg.info?.role==='user') && Date.now()-sentAt<15000) continue;
       if(!msg || msg.info?.role!=='assistant'||msg.info.error||end?.reason!=='stop') throw Error('未取得完整的助手终答');
       const response=msg.parts.filter(p=>p.type==='text'&&!p.synthetic).map(p=>p.text).join('\n');
       if(!response.trim()) throw Error('助手终答为空');

@@ -43,7 +43,7 @@ async function connect(){
  clients.push(c);
  c.onerror=e=>{console.error(e);process.exitCode=1};
  await c.connect(new StdioClientTransport({command:process.execPath,args:[path.join(import.meta.dirname,'server.mjs')],
- env:{...process.env,ZCODE_MAX_CONCURRENCY:'3',ZCODE_JOB_DIR:path.join(temp,'jobs'),...(live?{}:{ZCODE_ENTRY:fake})}}));
+ env:{...process.env,ZCODE_EDIT_MODE:'edit',ZCODE_READONLY_LEVEL:'cli',ZCODE_MAX_CONCURRENCY:'3',ZCODE_JOB_DIR:path.join(temp,'jobs'),...(live?{}:{ZCODE_ENTRY:fake})}}));
  const {tools}=await c.listTools();
  console.log('tools',tools.map(t=>t.name));
  assert.deepEqual(tools.find(t=>t.name==='zcode_execute').inputSchema.required.sort(),['cwd','prompt']);
@@ -77,6 +77,8 @@ try {
    const [x,y,q]=await Promise.all([a('one'),b('two',{allow_edits:true}),a('three')]);
    if(!x.ok||!y.ok||!q.ok)console.log(x.error,y.error,q.error);assert.equal(new Set([x,y,q].map(r=>r.parsed[0].pid)).size,3);
    assert(x.parsed[0].args.includes('plan') && y.parsed[0].args.includes('edit'));
+   assert((await a('full',{allow_edits:true,edit_mode:'yolo'})).parsed[0].args.includes('yolo'));
+   assert.equal((await a('readonly',{edit_mode:'yolo'})).ok,false);
    assert.equal(x.parsed[0].cwd,realpathSync.native(temp));
    assert.equal((await a('empty')).ok,false);
    assert.equal((await a('invalid')).ok,false);
@@ -199,5 +201,5 @@ try {
  console.log('PASS');
 } finally {
  await Promise.all(clients.map(c=>c.close()));
- rmSync(temp,{recursive:true,force:true});
+ rmSync(temp,{recursive:true,force:true,maxRetries:10,retryDelay:100});
 }
