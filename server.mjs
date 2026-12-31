@@ -15,7 +15,7 @@ import {paths,run,execute} from './runner.mjs';
 // Keep the optional credential out of worker and CLI environments.
 const quotaKey=process.env.ZCODE_BIGMODEL_QUOTA_KEY;
 delete process.env.ZCODE_BIGMODEL_QUOTA_KEY;
-const server=new McpServer({name:'zcode',version:'1.9.0'});
+const server=new McpServer({name:'zcode',version:'1.9.1'});
 function reply(data) {
   // Keep old structured fields. Avoid repeating raw streams in the text fallback.
   const view={...data};
@@ -40,7 +40,7 @@ server.registerTool('zcode_status',{
   }
   if(opts.include_quota) extra.quota=await quota(ctx.signal,fetch,quotaKey);
   return reply({...p,...extra,ok:check.ok && !!check.parsed?.cli?.version,
-    server_version:"1.9.0",default_edit_mode:process.env.ZCODE_EDIT_MODE==='yolo'?'yolo':'edit',default_readonly_level:readonlyDefaultLevel()||'cli',max_concurrency:capacity,node_version:check.parsed?.runtime?.node,cli_version:check.parsed?.cli?.version,doctor:check});
+    server_version:"1.9.1",default_edit_mode:process.env.ZCODE_EDIT_MODE==='yolo'?'yolo':'edit',default_readonly_level:readonlyDefaultLevel()||'cli',max_concurrency:capacity,node_version:check.parsed?.runtime?.node,cli_version:check.parsed?.cli?.version,doctor:check});
 });
 
 const wait=z.number().int().min(0).max(240).optional();
@@ -53,7 +53,7 @@ const common={
 const backgroundOptions={
   ...common,isolate_worktree:z.boolean().default(false).describe('从 Git 根目录 HEAD 建独立工作树'),
   report:z.boolean().default(true).describe('后台自检摘要。严格格式可关闭。'),
-  idle_timeout_sec:z.number().int().min(0).max(86400).default(240).describe('空闲秒数（首步超时取 min(120,idle)），0 关闭。'),
+  idle_timeout_sec:z.number().int().min(0).max(86400).optional().describe('编辑型 code_module/backtest 默认空闲 600 秒，其余 240 秒。0 关闭。'),
   retry_once:z.boolean().default(false).describe('临时网络错误重试一次。')
 };
 const taskSchema={
@@ -96,6 +96,7 @@ async function dispatch(task,signal,background=false){
   if(roWarn) warnings.push(roWarn);
   task.timeout_sec ??= background?(task.allow_edits?3600:600):300;
   if(background){
+    task.idle_timeout_sec ??= task.allow_edits && ['code_module','backtest'].includes(task.profile)?600:240;
     if(task.retry_once && (task.allow_edits || task.session_id)) throw Error('只支持新建只读任务重试');
     if(task.verify_cmd) verifier(task);
     if(task.isolate_worktree) await checkRepo(task.cwd);
@@ -126,7 +127,7 @@ const id={job_id:z.string().uuid()};
 const watch={...id,wait_sec:z.number().int().min(0).max(60).default(0).describe('最多等待秒数。')};
 tool('zcode_progress','仅异常诊断用。正常等待用 zcode_result。',watch,
   (a,signal)=>inspect(a.job_id,'progress',a.wait_sec,signal));
-tool('zcode_result','优先 job_ids 批量长等，省略 wait_sec 按配置等待，完成即返回。长等避免短轮询拆步；仅排障传 0。',{
+tool('zcode_result','优先 job_ids 批量长等，省略 wait_sec 按配置等待，完成即返回。健康任务可自动续等。仍在运行时继续等待，勿因未生成文件取消。',{
   job_id:id.job_id.optional(),job_ids:z.array(z.string().uuid()).min(1).max(8).optional(),
   wait_mode:z.enum(['any','all']).default('all'),wait_sec:wait,
   view:z.enum(['digest','summary','checks','evidence','raw']).default('digest')
@@ -148,8 +149,10 @@ tool('zcode_result','优先 job_ids 批量长等，省略 wait_sec 按配置等�
     return {ok:true,jobs:(await Promise.all(pending)).map(r=>project(r,a.view))};
   }finally{stop.abort()}
 });
-tool('zcode_cancel','请求取消后台任务，不回滚文件。',id,
-  (a,signal)=>inspect(a.job_id,'cancel',0,signal));
+tool('zcode_cancel','仅用户要求、需求变化、明确阻塞或已核实停滞时取消。必须给出具体依据，等待结束或未生成文件不足以取消。不回滚文件。',{
+  ...id,category:z.enum(['user_request','scope_changed','blocked','stalled']).optional(),
+  reason:z.string().trim().max(400).optional().describe('活动任务必填，记录具体事实，勿含敏感内容。')
+},(a,signal)=>inspect(a.job_id,'cancel',0,signal,a));
 tool('zcode_jobs','找回 cwd 最近 30 个后台任务。',{cwd:taskSchema.cwd},
   async a=>list(await directory(a.cwd)));
 

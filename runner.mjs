@@ -80,8 +80,23 @@ export async function run(args,cwd,seconds,signal,options={}){
   function observe({sessionId,...event}){
     if(sessionId) observedSession=sessionId;
     if(event.last_activity_at || event.event_seq>0 || event.phase==='generating' || event.phase==='tool') hadActivity=true;
+    if(event.last_activity_at) lastEvent=event.last_activity_at;
     onChange(event);
   }
+  // Read only completed steps. A telemetry sample must never refresh the activity clock.
+  let sampling=false,lastSample=null,lastEvent=0;
+  const metrics=task?.background?setInterval(async()=>{
+    if(!observedSession || sampling || closed || lastSample===observedSession+':'+lastEvent) return;
+    sampling=true;
+    const key=observedSession+':'+lastEvent;
+    try{
+      const u=await stepUsage(observedSession,cwd,start,Date.now(),!!task.session_id);
+      if(!closed){
+        if(u) onChange({completed_requests:u.modelRequestCount,output_tokens:u.outputTokens});
+        lastSample=key;
+      }
+    }finally{sampling=false}
+  },10000):undefined;
   let probe,checking=false,disabled=false,probeErrors=0;
   const exited=new Promise(resolve=>{
     child.once('error',e=>{error=e.message});
@@ -166,6 +181,7 @@ export async function run(args,cwd,seconds,signal,options={}){
   const exit_code=await exited;
   await protocol;
   closed=true;
+  clearInterval(metrics);
   clearInterval(pulse);
   clearTimeout(timer);
   signal.removeEventListener('abort',cancel);

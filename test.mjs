@@ -43,7 +43,7 @@ async function connect(){
  clients.push(c);
  c.onerror=e=>{console.error(e);process.exitCode=1};
  await c.connect(new StdioClientTransport({command:process.execPath,args:[path.join(import.meta.dirname,'server.mjs')],
- env:{...process.env,ZCODE_EDIT_MODE:'edit',ZCODE_READONLY_LEVEL:'cli',ZCODE_MAX_CONCURRENCY:'3',ZCODE_JOB_DIR:path.join(temp,'jobs'),...(live?{}:{ZCODE_ENTRY:fake})}}));
+ env:{...process.env,ZCODE_AUTO_WAIT:'1',ZCODE_WAIT_SEC:'1',ZCODE_EDIT_MODE:'edit',ZCODE_READONLY_LEVEL:'cli',ZCODE_MAX_CONCURRENCY:'3',ZCODE_JOB_DIR:path.join(temp,'jobs'),...(live?{}:{ZCODE_ENTRY:fake})}}));
  const {tools}=await c.listTools();
  console.log('tools',tools.map(t=>t.name));
  assert.deepEqual(tools.find(t=>t.name==='zcode_execute').inputSchema.required.sort(),['cwd','prompt']);
@@ -106,7 +106,15 @@ try {
    assert.equal((await a.call('zcode_cancel',{job_id})).status,'completed');
    const start=(prompt,extra={})=>a.call('zcode_submit',{cwd:temp,prompt,...extra});
    const end=job=>b.call('zcode_result',{job_id:job.job_id,wait_sec:10});
+   const slowJob=await start('delay',{allow_edits:true,profile:'backtest'});
+   assert.equal(slowJob.idle_timeout_sec,600);
+   const target={job_id:slowJob.job_id};
+   assert.equal((await b.call('zcode_cancel',target)).ok,false);
+   assert.equal((await b.call('zcode_cancel',{...target,category:'stalled',reason:'尚未生成文件'})).ok,false);
+   assert.equal((await b.call('zcode_result',{...target,wait_sec:0})).next_action,'wait');
+   assert.equal((await b.call('zcode_result',{job_ids:[target.job_id]})).jobs[0].status,'completed');
    const review=await start('review');
+   assert.equal(review.idle_timeout_sec,240);
    const brief=await end(review);
    const get=view=>b.call('zcode_result',{job_id:review.job_id,view});
    const checks=await get('checks'), evidence=await get('evidence'),raw=await get('raw');
@@ -165,12 +173,13 @@ try {
    const writer=await start('delay',{allow_edits:true});
    const second=await start('queued');
    assert.equal(second.queue.reason,'directory');
-   await b.call('zcode_cancel',{job_id:second.job_id});
+   const why={category:'user_request',reason:'用户明确叫停本次测试'};
+   await b.call('zcode_cancel',{job_id:second.job_id,...why});
    assert.equal((await end(second)).status,'cancelled');
    assert.equal((await end(writer)).status,'completed');
    const parallel=await Promise.all(Array.from({length:2},()=>start('delay',{timeout_sec:10})));
    assert(parallel.some(j=>j.reused) && parallel[0].job_id===parallel[1].job_id);
-   await Promise.all(parallel.map(async j=>{await b.call('zcode_cancel',{job_id:j.job_id});await end(j)}));
+   await Promise.all(parallel.map(async j=>{await b.call('zcode_cancel',{job_id:j.job_id,...why});await end(j)}));
    const group=await Promise.all([1,2,3,4].map(n=>start('delay'+n)));
    assert.equal(group.filter(j=>j.status==='running').length,3);
    assert.equal(group.find(j=>j.status==='queued').queue.reason,'capacity');
@@ -190,9 +199,11 @@ try {
    const hang=await submit('hang');
    await new Promise(resolve=>setTimeout(resolve,800));
    const ref={job_id:hang.job_id};
-   await b.call('zcode_cancel',ref);
+   await b.call('zcode_cancel',{...ref,...why});
    const stopped=await a.call('zcode_result',{...ref,wait_sec:15});
    assert.equal(stopped.status,'cancelled');
+   assert.equal(stopped.cancellation.reason,why.reason);
+   assert.equal(stopped.cancellation.category,why.category);
    assert(Number(stopped.result.stdout)>0);
    assert.throws(()=>process.kill(Number(stopped.result.stdout),0),{code:'ESRCH'});
    const next=await a.call('zcode_continue',{cwd:temp,session_id:'sess_demo',prompt:'test'});

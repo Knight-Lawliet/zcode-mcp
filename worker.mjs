@@ -1,4 +1,4 @@
-import {save,cancelled,clearCancel} from './jobs.mjs';
+import {save,cancelled,clearCancel,cancelRecord} from './jobs.mjs';
 import {execute} from './runner.mjs';
 
 process.once('message',async ({state,task})=>{
@@ -36,6 +36,8 @@ process.once('message',async ({state,task})=>{
     }
     state.result={ok:false,error:e.message};
   } finally {clearInterval(tick)}
+  const request=cancelRecord(state.job_id);
+  if(request) state.cancellation=request;
   const r=state.result;
   if(r.ok && (r.verification && r.verification.status!=='passed' ||
     r.quality && r.quality.status!=='computed')) state.validation_failed=true;

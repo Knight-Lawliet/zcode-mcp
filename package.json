@@ -1,6 +1,6 @@
 {
   "name": "zcode-mcp",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "description": "Windows stdio MCP server for ZCode with background jobs, worktree isolation and CSV checks",
   "main": "server.mjs",
   "scripts": {

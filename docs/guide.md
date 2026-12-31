@@ -2,6 +2,13 @@
 
 [返回首页](../README.md)
 
+## 1.9.1 等待、接管与取消记录
+
+- 可在客户端环境启用 `ZCODE_AUTO_WAIT=1`。省略 `wait_sec` 时，`zcode_result` 对仍在运行或排队的任务自动追加一轮等待，最多两轮共 480 秒。宿主调用上限需留余量，建议 540 秒。显式指定等待时间、查询进度和提交任务不续等。
+- 返回 `next_action=wait` 时继续长等。心跳异常先诊断。等待结束、暂无文件、主模型能更快完成都不足以接管。活动可用时返回 `last_activity_at`（毫秒时间戳）、`inactive_sec`。每 10 秒按活动变化尝试读取已完成步骤的请求数 `completed_requests` 和输出 `output_tokens`，缺失表示未知。`output_bytes` 包含诊断流，不能视作模型产出。
+- 取消活动任务需提供 `category` 和具体 `reason`（最多 400 字，避免敏感信息）。仅限 `user_request` 用户要求、`scope_changed` 需求改变、`blocked` 已确认无法继续、`stalled` 核实停滞。最后一类需有有效活动记录且静默达到空闲阈值（关闭时按 600 秒）。其他类别由调用方核实。首次请求的时间、原因和阶段保存在任务的 `cancellation` 中。接管前等待终态并核查文件。
+- 编辑型 `backtest` 和 `code_module` 默认空闲 600 秒，其余 240 秒。显式设置优先，首步和总时限不变。
+
 ## 1.9.0 提速、止损和离线 ROI 审计
 
 - 客户端环境变量 `ZCODE_READONLY_LEVEL`（可选 `low`、`high`、`max`，未设置或设为 `cli` 时保持 CLI 默认行为）可为新建后台只读任务自动降档（`paper_audit` 和 `zcode_continue` 续问不受影响，单次显式传 `reasoning_level` 优先）。`zcode_status` 新增 `default_readonly_level` 展示当前设置。
@@ -51,7 +58,7 @@
 
 ## Codex
 
-将下面内容加入 `~/.codex/config.toml`，已有同名表时替换该表。长任务可在表内加 `tool_timeout_sec = 330`，使客户端等待时间超过工具默认的 300 秒。
+将下面内容加入 `~/.codex/config.toml`，已有同名表时替换该表。按客户端等待策略设置调用上限。开启自动续等时建议 `tool_timeout_sec = 540`。
 
 ```toml
 [mcp_servers.zcode]
@@ -108,7 +115,7 @@ verify_cmd 只接受预先登记的名称，限明确授权的编辑任务。默
 
 ## 调用补充
 
-后台默认要求 GLM 在授权内执行、自检和复验，按摘要、发现、文件、验证、遗留、证据分栏。严格格式可在 general 模式传 report=false。若模型没有按模板返回，会用原文节选。后台只读默认 1800 秒，编辑 3600 秒，idle_timeout_sec 默认 600 秒，0 可关闭。ZCode 活动数据库用于尽力匹配活动和补计用量，失配时仅总超时生效。新建只读任务可选 retry_once=true。默认最多 3 个 CLI，ZCODE_MAX_CONCURRENCY 可覆盖。多个客户端应使用相同调度设置。zcode_continue 传原 cwd 和 parsed.sessionId，background=true 可后台续问。
+后台默认要求 GLM 在授权内执行、自检和复验，按摘要、发现、文件、验证、遗留、证据分栏。严格格式可在 general 模式传 report=false。若模型没有按模板返回，会用原文节选。后台只读默认 600 秒，编辑 3600 秒，idle_timeout_sec 按场景默认 240 或 600 秒，0 可关闭。ZCode 活动数据库用于尽力匹配活动和补计用量，失配时仅总超时生效。新建只读任务可选 retry_once=true。默认最多 3 个 CLI，ZCODE_MAX_CONCURRENCY 可覆盖。多个客户端应使用相同调度设置。zcode_continue 传原 cwd 和 parsed.sessionId，background=true 可后台续问。
 
 ## 同步调用
 

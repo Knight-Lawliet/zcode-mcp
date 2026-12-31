@@ -56,6 +56,8 @@ assert.deepEqual(resolveUsage({totalTokens:113325,cacheReadTokens:58944},undefin
 assert.deepEqual(resolveUsage(null,null),{usage:undefined,usage_source:'unavailable'});
 assert(project({ok:true,profile:'simple_code',result:{ok:true,changes:{count:0,paths:[]},verification:{status:'passed'},parsed:{response:'ok'}}}).result.needs_review);
 assert.equal(project({ok:true,status:'timed_out',timeout_reason:'startup'}).timeout_reason,'startup');
+const pending=project({ok:true,status:'running',elapsed_sec:300,last_activity_at:42,inactive_sec:10,completed_requests:5,output_tokens:13744,next_action:'wait'});
+assert.deepEqual([pending.completed_requests,pending.output_tokens,pending.last_activity_at,pending.inactive_sec,pending.next_action],[5,13744,42,10,'wait']);
 const root=mkdtempSync(path.join(tmpdir(),'efficiency-'));
 process.env.ZCODE_JOB_DIR=root;
 delete process.env.ZCODE_ACTIVITY;
@@ -116,7 +118,7 @@ try{
    await mc.connect(new StdioClientTransport({command:process.execPath,args:[path.join(import.meta.dirname,'server.mjs')],
      env:{...process.env,ZCODE_ENTRY:silentCli,ZCODE_JOB_DIR:path.join(root,'st-jobs'),ZCODE_ACTIVITY:'0',ZCODE_READONLY_LEVEL:'cli',ZCODE_STARTUP_TIMEOUT_SEC:'1'}}));
    const st=(await mc.callTool({name:'zcode_status',arguments:{}})).structuredContent;
-   assert.equal(st.server_version,'1.9.0');
+   assert.equal(st.server_version,'1.9.1');
    assert.equal(st.default_readonly_level,'cli');
    const sub=(await mc.callTool({name:'zcode_submit',arguments:{cwd:root,allow_edits:false,idle_timeout_sec:15,timeout_sec:30,prompt:'用命令内存试算 python 脚本'}})).structuredContent;
    assert(sub.warnings?.some(w=>w.includes('禁用 Bash')));

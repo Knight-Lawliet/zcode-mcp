@@ -2,7 +2,7 @@ import {interval} from './report.mjs';
 import {alive} from './scheduler.mjs';
 import {fork} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {mkdirSync,readFileSync,writeFileSync,renameSync,unlinkSync,readdirSync,existsSync} from 'node:fs';
+import {mkdirSync,readFileSync,writeFileSync,renameSync,linkSync,unlinkSync,readdirSync,existsSync} from 'node:fs';
 import {homedir} from 'node:os';
 import path from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -11,6 +11,10 @@ const root=path.resolve(process.env.ZCODE_JOB_DIR || path.join(homedir(),'.zcode
 const file=(id,suffix='json')=>path.join(root,id+'.'+suffix);
 const active=s=>['queued','running'].includes(s.status);
 export const cancelled=id=>existsSync(file(id,'cancel'));
+
+export function cancelRecord(id){
+  try{return JSON.parse(readFileSync(file(id,'cancel'),'utf8'))}catch{return undefined}
+}
 
 export function save(state) {
   state.updated_at=Date.now();
@@ -58,7 +62,14 @@ function summary(state) {
       info.warning+=' Worker 已退出，请先核实 PID '+cli_pid+' 的进程身份，勿按 PID 自动强杀。';
     }
   }
-  else if(active(state) && cancelled(state.job_id)) info.status='cancelling';
+  else if(active(state) && cancelled(state.job_id)){
+    info.status='cancelling';
+    info.cancellation=cancelRecord(state.job_id);
+  }
+  if(active(state)){
+    if(state.last_activity_at) info.inactive_sec=Math.max(0,Math.floor((Date.now()-state.last_activity_at)/1000));
+    info.next_action=['running','queued','cancelling'].includes(info.status)?'wait':'diagnose';
+  }
   return {...info,elapsed_sec:Math.round(((state.finished_at||Date.now())-state.created_at)/1000)};
 }
 
@@ -148,21 +159,37 @@ export async function submit(task,warnings) {
   return {ok:!info.error,...info};
 }
 
-export async function inspect(id,action,wait,signal) {
+export async function inspect(id,action,wait,signal,request={}) {
   let until;
+  let renew=action==='result' && wait==null && process.env.ZCODE_AUTO_WAIT==='1';
   let delay=400;
   for(;;){
     const s=read(id);
     if(!s) return {ok:false,job_id:id,error:'找不到任务，请核对 job_id 或检查结果是否已过期。'};
     const info=summary(s);
     until??=Date.now()+1000*(wait??interval(info.elapsed_sec));
-    if(s.redirect) return inspect(s.redirect,action,wait,signal);
+    if(s.redirect) return inspect(s.redirect,action,wait,signal,request);
     if(info.status==='interrupted') return {ok:false,...info,error:info.warning};
     if(!active(s)) return {ok:true,...info,...(action==='result'?{result:s.result}:{})};
     if(action==='cancel' && info.status==='unresponsive') return {ok:false,...info,error:info.warning};
     if(action==='cancel'){
-      writeFileSync(file(id,'cancel'),'');
+      if(info.status==='cancelling') return {ok:true,...info};
+      const {category,reason}=request;
+      if(!category || !reason?.trim()) return {ok:false,...info,error:'取消需提供 category 和具体 reason。'};
+      if(category==='stalled' && (info.status!=='running' || info.monitor_degraded ||
+          !(info.inactive_sec >= (s.idle_timeout_sec||600))))
+        return {ok:false,...info,error:'尚无足够停滞证据，请继续等待。'};
+      const record={category,reason,requested_at:Date.now(),phase:s.phase,last_activity_at:s.last_activity_at};
+      const tmp=file(id,randomUUID()+'.tmp');
+      writeFileSync(tmp,JSON.stringify(record),{flag:'wx',mode:0o600});
+      try{linkSync(tmp,file(id,'cancel'))}
+      catch(e){if(e.code!=='EEXIST') throw e}
+      finally{unlinkSync(tmp)}
       return {ok:true,...summary(read(id))};
+    }
+    if(renew && Date.now()>=until && ['running','queued'].includes(info.status)){
+      renew=false;
+      until+=1000*interval(info.elapsed_sec);
     }
     if(info.status==='unresponsive' || Date.now()>=until) return {ok:true,...info};
     await sleep(Math.min(delay,until-Date.now()),undefined,{signal});

@@ -104,7 +104,9 @@ ZCODE_ENTRY = 'C:\Apps\ZCode\resources\glm\zcode.cjs'
 - 默认只读。只有用户已授权写入时才设置 allow_edits=true。
   需要执行命令时先确认环境权限。同一目录的写入串行进行。
 - 提交后记录 job_id，不重复执行已交出的工作。用 zcode_result 等待，
-  避免频繁查询进度。任务不再需要时用 zcode_cancel 取消。
+  运行中继续长等。等待结束、尚未生成文件或主模型能更快完成，都不足以接管。
+  仅用户要求、需求改变、明确阻塞或核实停滞时用 zcode_cancel，填写 category 和 reason。
+  等到终态并核对已有文件后再接管。
 - 交付前核对实际文件差异、测试结果或原始证据。说明未通过的检查。
 ~~~
 

@@ -94,7 +94,9 @@ export function project(job,view='digest'){
   }
   const {job_id,status,elapsed_sec,warnings,queue,phase,result:r}=job;
   const base={ok:true,checkpoint:job.checkpoint,handoff:job.handoff,usage_source:job.usage_source,runtime:job.runtime,event_seq:job.event_seq,job_id,status,elapsed_sec,profile:job.profile,locked_write_root:job.locked_write_root,worktree:job.worktree,...(job.timeout_reason?{timeout_reason:job.timeout_reason}:{}),...(warnings?.length?{warnings}:{})};
-  if(!r) return {...base,monitor_degraded:job.monitor_degraded,orphan_pid:job.orphan_pid,phase,queue:queue||undefined,next_wait_sec:interval(elapsed_sec),warning:job.warning};
+  if(!r) return {...base,next_action:job.next_action,last_activity_at:job.last_activity_at,inactive_sec:job.inactive_sec,
+    completed_requests:job.completed_requests,output_tokens:job.output_tokens,output_bytes:job.output_bytes,
+    idle_timeout_sec:job.idle_timeout_sec,cancellation:job.cancellation,monitor_degraded:job.monitor_degraded,orphan_pid:job.orphan_pid,phase,queue:queue||undefined,next_wait_sec:interval(elapsed_sec),warning:job.warning};
   if(!r.ok || !r.parsed?.response) return job;
   const body=r.parsed.response;
   const matches=[...body.matchAll(/^[ \t]*(?:#{1,4} |[*]{2})?(?:【)?(摘要|发现|文件|验证|遗留|证据)(?:】|(?=[:：\r\n*]))(?:[*]{2})?[：: ]*/gm)];
